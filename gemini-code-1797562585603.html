@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI 安全持ち上げコーチ（腰痛ガード）</title>
+  
+  <!-- MediaPipe Tasks Vision (最新骨格検知ライブラリ) -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm/vision_bundle.js" crossorigin="anonymous"></script>
+  
+  <style>
+    /* インダストリアル（現場）デザイン */
+    :root {
+      --bg-color: #1a1a1a;
+      --panel-bg: #2d2d2d;
+      --text-main: #f5f5f5;
+      --primary: #ffd700; /* 現場の警戒色（黄） */
+      --danger: #ff4444;  /* エラー赤 */
+      --success: #00C851; /* 成功緑 */
+      --border: #444;
+    }
+    
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Helvetica Neue', Arial, sans-serif; }
+    body { background-color: var(--bg-color); color: var(--text-main); padding: 10px; display: flex; flex-direction: column; align-items: center; }
+    
+    .app-container { width: 100%; max-width: 600px; display: flex; flex-direction: column; gap: 15px; }
+    header { background: repeating-linear-gradient(45deg, #222, #222 10px, #000 10px, #000 20px); border-bottom: 4px solid var(--primary); padding: 15px; text-align: center; border-radius: 8px 8px 0 0;}
+    header h1 { color: var(--primary); font-size: 22px; font-weight: 900; text-shadow: 2px 2px 0px #000; letter-spacing: 1px; }
+
+    /* タブ */
+    .tabs { display: flex; gap: 10px; }
+    .tab-btn { flex: 1; padding: 12px; background: var(--panel-bg); color: #aaa; border: 2px solid var(--border); border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 16px; }
+    .tab-btn.active { background: var(--primary); color: #000; border-color: var(--primary); }
+
+    .section { display: none; background: var(--panel-bg); padding: 20px; border-radius: 8px; border: 1px solid var(--border); }
+    .section.active { display: block; }
+
+    /* カメラ・トレーニング画面 */
+    .mode-select { display: flex; gap: 8px; margin-bottom: 15px; flex-wrap: wrap; }
+    .mode-btn { flex: 1; min-width: 120px; padding: 10px; background: #333; color: white; border: 2px solid #555; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; }
+    .mode-btn.active { background: #444; border-color: var(--primary); color: var(--primary); }
+
+    .camera-container {
+      position: relative; width: 100%; aspect-ratio: 4/3; background: #000; border-radius: 8px; overflow: hidden;
+      border: 4px solid #555; transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    /* フィードバック演出（枠が光る） */
+    .camera-container.flash-error { border-color: var(--danger); box-shadow: 0 0 30px var(--danger) inset; }
+    .camera-container.flash-success { border-color: var(--success); box-shadow: 0 0 30px var(--success) inset; }
+    
+    video, canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+    
+    .overlay-msg {
+      position: absolute; top: 10%; left: 50%; transform: translateX(-50%);
+      background: rgba(0,0,0,0.8); color: white; padding: 10px 20px; border-radius: 30px;
+      font-size: 18px; font-weight: 900; z-index: 10; display: none; white-space: nowrap;
+    }
+    .overlay-msg.show { display: block; }
+    .overlay-msg.error { color: var(--danger); border: 2px solid var(--danger); }
+    .overlay-msg.success { color: var(--success); border: 2px solid var(--success); }
+
+    .btn-main { width: 100%; padding: 15px; margin-top: 15px; background: var(--primary); color: #000; font-size: 18px; font-weight: 900; border: none; border-radius: 8px; cursor: pointer; }
+    .btn-main:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .stats-board { display: flex; justify-content: space-between; margin-top: 15px; gap: 10px; }
+    .stat-box { flex: 1; background: #222; padding: 15px; border-radius: 8px; text-align: center; border: 1px solid #444; }
+    .stat-title { font-size: 12px; color: #aaa; margin-bottom: 5px; }
+    .stat-value { font-size: 28px; font-weight: 900; color: var(--text-main); }
+    .val-success { color: var(--success); }
+    .val-error { color: var(--danger); }
+
+    /* カレンダー・記録画面 */
+    .cal-header { display: flex; justify-content: space-between; margin-bottom: 10px; font-weight: bold; }
+    .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; margin-bottom: 20px;}
+    .day { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; background: #333; border-radius: 4px; cursor: pointer; font-size: 14px; font-weight: bold;}
+    .day.today { border: 2px solid var(--primary); color: var(--primary); }
+    .day.has-log { background: var(--primary); color: #000; }
+    
+    .pain-scale { display: flex; gap: 5px; margin-top: 10px; }
+    .pain-btn { flex: 1; padding: 10px 0; background: #333; border: none; color: white; border-radius: 4px; cursor: pointer; font-weight: bold;}
+    .pain-btn.active { background: var(--danger); }
+    
+    #logDetails { margin-top: 20px; padding: 15px; background: #222; border-radius: 8px; border-left: 4px solid var(--primary); }
+  </style>
+</head>
+<body>
+
+<div class="app-container">
+  <header>
+    <h1>🏗️ AI 安全持ち上げコーチ</h1>
+  </header>
+
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('training')">📸 AIトレーニング</button>
+    <button class="tab-btn" onclick="switchTab('calendar')">📅 疲労・記録管理</button>
+  </div>
+
+  <!-- トレーニング画面 -->
+  <div id="trainingSection" class="section active">
+    <div class="mode-select">
+      <button id="modeSquat" class="mode-btn active" onclick="setMode('squat')">フルスクワット<br><span style="font-size:10px;">(下半身で持ち上げ)</span></button>
+      <button id="modeDeadlift" class="mode-btn" onclick="setMode('deadlift')">デッドリフト<br><span style="font-size:10px;">(股関節ヒンジ)</span></button>
+      <button id="modeStability" class="mode-btn" onclick="setMode('stability')">体幹スタビリティ<br><span style="font-size:10px;">(ブレずに静止)</span></button>
+    </div>
+
+    <div id="cameraBox" class="camera-container">
+      <video id="webcam" playsinline autoplay muted></video>
+      <canvas id="canvas"></canvas>
+      <div id="overlayMsg" class="overlay-msg"></div>
+    </div>
+
+    <button id="startBtn" class="btn-main" disabled>AIモデル準備中...</button>
+
+    <div class="stats-board">
+      <div class="stat-box">
+        <div class="stat-title">✅ 正しいフォーム</div>
+        <div class="stat-value val-success" id="successCount">0</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-title">⚠️ 危険なフォーム</div>
+        <div class="stat-value val-error" id="errorCount">0</div>
+      </div>
+    </div>
+    
+    <button class="btn-main" style="background:#555; color:white; margin-top:10px; font-size:14px;" onclick="saveToCalendar()">💾 今日の記録をカレンダーに保存</button>
+  </div>
+
+  <!-- カレンダー記録画面 -->
+  <div id="calendarSection" class="section">
+    <div class="cal-header">
+      <span onclick="changeMonth(-1)" style="cursor:pointer">◀ 前月</span>
+      <span id="monthTitle">2026年 12月</span>
+      <span onclick="changeMonth(1)" style="cursor:pointer">次月 ▶</span>
+    </div>
+    <div id="calGrid" class="grid"></div>
+
+    <div id="logDetails">
+      <h3 id="selectedDateText" style="color:var(--primary); margin-bottom:10px;">日付を選択</h3>
+      <p style="font-size: 14px; margin-bottom: 5px;">本日の腰の痛み（疲労度） 1〜10</p>
+      <div class="pain-scale" id="painScale">
+        <button class="pain-btn" onclick="setPain(1)">1</button>
+        <button class="pain-btn" onclick="setPain(2)">2</button>
+        <button class="pain-btn" onclick="setPain(3)">3</button>
+        <button class="pain-btn" onclick="setPain(4)">4</button>
+        <button class="pain-btn" onclick="setPain(5)">5</button>
+        <button class="pain-btn" onclick="setPain(6)">6</button>
+        <button class="pain-btn" onclick="setPain(7)">7</button>
+        <button class="pain-btn" onclick="setPain(8)">8</button>
+        <button class="pain-btn" onclick="setPain(9)">9</button>
+        <button class="pain-btn" onclick="setPain(10)">10</button>
+      </div>
+      <div id="dailyStats" style="margin-top:15px; font-size:14px; color:#ddd;"></div>
+    </div>
+  </div>
+
+</div>
+
+<!-- アプリケーションロジック -->
+<script type="module">
+  import { PoseLandmarker, FilesetResolver, DrawingUtils } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest";
+
+  // UI Elements
+  const video = document.getElementById('webcam');
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const startBtn = document.getElementById('startBtn');
+  const cameraBox = document.getElementById('cameraBox');
+  const overlayMsg = document.getElementById('overlayMsg');
+  const successCountEl = document.getElementById('successCount');
+  const errorCountEl = document.getElementById('errorCount');
+
+  // App State
+  let poseLandmarker = null;
+  let isPlaying = false;
+  let lastVideoTime = -1;
+  let drawingUtils = null;
+  
+  let currentMode = 'squat'; // 'squat', 'deadlift', 'stability'
+  let successCount = 0;
+  let errorCount = 0;
+  
+  // 状態フラグ
+  let isDown = false; 
+  let isErrorState = false;
+  
+  // スタビリティ用履歴バッファ
+  let stabilityBuffer = [];
+
+  // 音響生成 (Web Audio API)
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  const audioCtx = new AudioContext();
+
+  function playSuccessSound() {
+    if(audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, audioCtx.currentTime); // 高い音
+    osc.frequency.exponentialRampToValueAtTime(1760, audioCtx.currentTime + 0.1);
+    gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.5);
+  }
+
+  function playErrorBuzzer() {
+    if(audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sawtooth'; // 濁った警告音
+    osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+    gain.gain.setValueAtTime(0.8, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.6);
+    osc.connect(gain); gain.connect(audioCtx.destination);
+    osc.start(); osc.stop(audioCtx.currentTime + 0.6);
+  }
+
+  // フィードバック表示
+  function showFeedback(type, message) {
+    overlayMsg.innerText = message;
+    overlayMsg.className = `overlay-msg show ${type}`;
+    cameraBox.className = `camera-container flash-${type}`;
+    
+    if(type === 'success') { playSuccessSound(); successCount++; successCountEl.innerText = successCount; }
+    if(type === 'error') { playErrorBuzzer(); errorCount++; errorCountEl.innerText = errorCount; }
+    
+    setTimeout(() => {
+      overlayMsg.className = 'overlay-msg';
+      cameraBox.className = 'camera-container';
+    }, 1000);
+  }
+
+  // 角度計算
+  function getAngle(p1, p2, p3) {
+    const rad = Math.atan2(p3.y - p2.y, p3.x - p2.x) - Math.atan2(p1.y - p2.y, p1.x - p2.x);
+    let deg = Math.abs((rad * 180) / Math.PI);
+    if (deg > 180) deg = 360 - deg;
+    return Math.round(deg);
+  }
+
+  // 骨格検知の初期化
+  async function initPose() {
+    const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm");
+    poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task`, delegate: "GPU" },
+      runningMode: "VIDEO",
+      numPoses: 1
+    });
+    drawingUtils = new DrawingUtils(ctx);
+    startBtn.innerText = "🎥 カメラを起動して開始";
+    startBtn.disabled = false;
+  }
+  initPose();
+
+  // モード切替
+  window.setMode = function(mode) {
+    currentMode = mode;
+    document.querySelectorAll('.mode-btn').forEach(b => b.classList.remove('active'));
+    document.getElementById(mode === 'squat' ? 'modeSquat' : mode === 'deadlift' ? 'modeDeadlift' : 'modeStability').classList.add('active');
+    isDown = false;
+    isErrorState = false;
+    stabilityBuffer = [];
+  };
+
+  // 毎フレームの判定処理
+  async function predictWebcam() {
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    
+    if (lastVideoTime !== video.currentTime && poseLandmarker) {
+      lastVideoTime = video.currentTime;
+      const results = poseLandmarker.detectForVideo(video, performance.now());
+      ctx.save();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (results.landmarks && results.landmarks.length > 0) {
+        const landmarks = results.landmarks[0];
+        
+        // 描画（青白いインダストリアルな線）
+        drawingUtils.drawConnectors(landmarks, PoseLandmarker.POSE_CONNECTIONS, { color: "#00f0ff", lineWidth: 3 });
+        drawingUtils.drawLandmarks(landmarks, { color: "#ffd700", lineWidth: 1, radius: 3 });
+
+        // 右半身のポイントを使用（カメラに対して横向き想定）
+        const shoulder = landmarks[12];
+        const hip = landmarks[24];
+        const knee = landmarks[26];
+        const ankle = landmarks[28];
+
+        const kneeAngle = getAngle(hip, knee, ankle);
+        const hipAngle = getAngle(shoulder, hip, knee);
+
+        // --- ① フルスクワットモード ---
+        if (currentMode === 'squat') {
+          // 危険判定：膝が伸びている(150度以上)のに、腰が曲がっている(100度以下) = ストゥープリフト
+          if (kneeAngle > 150 && hipAngle < 100 && !isErrorState) {
+            isErrorState = true;
+            showFeedback('error', '⚠️ 危険！腰だけで持っています！膝を曲げて！');
+          }
+          // 正解判定：膝がしっかり曲がっている(100度以下) ＋ 背中が丸まりすぎていない
+          else if (kneeAngle <= 100 && hipAngle > 70 && !isDown) {
+            isDown = true;
+            showFeedback('success', '✨ 良いスクワット姿勢です！');
+          }
+          // 立ち上がりリセット
+          else if (kneeAngle > 150 && hipAngle > 150) {
+            isDown = false;
+            isErrorState = false;
+          }
+        }
+
+        // --- ② デッドリフト（ヒンジ）モード ---
+        else if (currentMode === 'deadlift') {
+          // 危険判定：膝が完全に伸びきって腰が極端に曲がる
+          if (kneeAngle > 165 && hipAngle < 90 && !isErrorState) {
+            isErrorState = true;
+            showFeedback('error', '⚠️ 膝が突っ張っています！軽く曲げて！');
+          }
+          // 正解判定：膝は軽く曲げる(120~160度) ＋ 股関節を鋭角に曲げる(110度以下)
+          else if (kneeAngle >= 120 && kneeAngle <= 160 && hipAngle <= 110 && !isDown) {
+            isDown = true;
+            showFeedback('success', '✨ ナイスヒンジ（股関節）！');
+          }
+          // 立ち上がりリセット
+          else if (hipAngle > 160) {
+            isDown = false;
+            isErrorState = false;
+          }
+        }
+
+        // --- ③ 体幹スタビリティモード ---
+        else if (currentMode === 'stability') {
+          stabilityBuffer.push({x: shoulder.x, y: shoulder.y});
+          if(stabilityBuffer.length > 30) stabilityBuffer.shift(); // 過去30フレーム(約1秒)を保存
+
+          if(stabilityBuffer.length === 30) {
+            let maxX = Math.max(...stabilityBuffer.map(p => p.x));
+            let minX = Math.min(...stabilityBuffer.map(p => p.x));
+            let maxY = Math.max(...stabilityBuffer.map(p => p.y));
+            let minY = Math.min(...stabilityBuffer.map(p => p.y));
+
+            // ブレの閾値
+            if((maxX - minX) > 0.03 || (maxY - minY) > 0.03) {
+              if(!isErrorState) {
+                isErrorState = true;
+                showFeedback('error', '⚠️ 体幹がブレています！お腹に力を入れて！');
+                stabilityBuffer = []; // リセット
+              }
+            } else {
+              // 安定していれば30フレームごとに正解カウント
+              if(isErrorState) isErrorState = false;
+              if(!isDown) { // フラグ代用
+                showFeedback('success', '✨ 体幹安定キープ！素晴らしい！');
+                stabilityBuffer = [];
+              }
+            }
+          }
+        }
+      }
+      ctx.restore();
+    }
+    if (isPlaying) window.requestAnimationFrame(predictWebcam);
+  }
+
+  startBtn.addEventListener('click', async () => {
+    if (!video.srcObject) {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      video.srcObject = stream;
+      video.addEventListener("loadeddata", () => {
+        isPlaying = true;
+        startBtn.style.display = "none";
+        predictWebcam();
+      });
+    }
+  });
+
+</script>
+
+<!-- カレンダー＆ローカルストレージ管理 -->
+<script>
+  let viewYear = new Date().getFullYear();
+  let viewMonth = new Date().getMonth() + 1;
+  let selectedDate = null;
+  let localLogs = JSON.parse(localStorage.getItem('occupationalBackPainLogs') || '{}');
+
+  window.switchTab = function(tab) {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+    
+    document.querySelector(`.tab-btn[onclick="switchTab('${tab}')"]`).classList.add('active');
+    document.getElementById(`${tab}Section`).classList.add('active');
+    
+    if(tab === 'calendar') renderCalendar();
+  };
+
+  function renderCalendar() {
+    document.getElementById('monthTitle').innerText = `${viewYear}年 ${viewMonth}月`;
+    const grid = document.getElementById('calGrid');
+    grid.innerHTML = '';
+    
+    const lastDay = new Date(viewYear, viewMonth, 0).getDate();
+    const today = new Date();
+    
+    for(let i=1; i<=lastDay; i++) {
+      let dateKey = `${viewYear}-${viewMonth}-${i}`;
+      let isToday = (i === today.getDate() && viewMonth === today.getMonth()+1 && viewYear === today.getFullYear());
+      
+      let div = document.createElement('div');
+      div.className = `day ${isToday ? 'today' : ''} ${localLogs[dateKey] ? 'has-log' : ''}`;
+      div.innerText = i;
+      div.onclick = () => selectDate(dateKey);
+      grid.appendChild(div);
+    }
+  }
+
+  window.changeMonth = function(diff) {
+    viewMonth += diff;
+    if(viewMonth < 1) { viewMonth = 12; viewYear--; }
+    else if(viewMonth > 12) { viewMonth = 1; viewYear++; }
+    renderCalendar();
+  }
+
+  window.selectDate = function(dateKey) {
+    selectedDate = dateKey;
+    document.getElementById('selectedDateText').innerText = `📅 ${dateKey} の記録`;
+    
+    let log = localLogs[dateKey] || {};
+    
+    // Pain Buttons
+    document.querySelectorAll('.pain-btn').forEach(b => {
+      b.classList.toggle('active', b.innerText === log.pain);
+    });
+    
+    // Stats Text
+    let statsHtml = '';
+    if(log.success !== undefined) {
+      statsHtml = `<span style="color:#00C851">✅ 正しいフォーム: ${log.success}回</span><br>` +
+                  `<span style="color:#ff4444">⚠️ 危険なフォーム: ${log.error}回</span>`;
+    } else {
+      statsHtml = 'トレーニングの記録はありません。';
+    }
+    document.getElementById('dailyStats').innerHTML = statsHtml;
+  }
+
+  window.setPain = function(score) {
+    if(!selectedDate) { alert('まずカレンダーの日付を選択してください！'); return; }
+    if(!localLogs[selectedDate]) localLogs[selectedDate] = {};
+    localLogs[selectedDate].pain = String(score);
+    localStorage.setItem('occupationalBackPainLogs', JSON.stringify(localLogs));
+    selectDate(selectedDate);
+    renderCalendar();
+  }
+
+  window.saveToCalendar = function() {
+    const today = new Date();
+    const dateKey = `${today.getFullYear()}-${today.getMonth()+1}-${today.getDate()}`;
+    const s = parseInt(document.getElementById('successCount').innerText);
+    const e = parseInt(document.getElementById('errorCount').innerText);
+    
+    if(!localLogs[dateKey]) localLogs[dateKey] = {};
+    localLogs[dateKey].success = (localLogs[dateKey].success || 0) + s;
+    localLogs[dateKey].error = (localLogs[dateKey].error || 0) + e;
+    
+    localStorage.setItem('occupationalBackPainLogs', JSON.stringify(localLogs));
+    
+    alert(`本日の記録を保存しました！\n✅ 成功: ${s}回 / ⚠️ 危険: ${e}回`);
+    
+    // カウントリセット
+    document.getElementById('successCount').innerText = "0";
+    document.getElementById('errorCount').innerText = "0";
+    window.switchTab('calendar');
+    selectDate(dateKey);
+  }
+
+  // 初期化
+  let initDate = new Date();
+  selectDate(`${initDate.getFullYear()}-${initDate.getMonth()+1}-${initDate.getDate()}`);
+</script>
+
+</body>
+</html>
